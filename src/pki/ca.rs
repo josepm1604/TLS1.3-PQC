@@ -10,6 +10,15 @@ use rcgen::{
 
 use crate::error::{Result, TlsError};
 
+/// Directorio por defecto de la PKI generada por `pki-gen`.
+pub const DEFAULT_CERTS_DIR: &str = "certs";
+/// Certificado de la Root CA (confianza del cliente).
+pub const CA_CERT_FILE: &str = "root_ca.pem";
+/// Certificado X.509 del servidor.
+pub const SERVER_CERT_FILE: &str = "server.crt";
+/// Clave privada Ed25519 (PKCS#8) del servidor.
+pub const SERVER_KEY_FILE: &str = "server.key";
+
 /// Contiene la CA raiz y el certificado del servidor recien generados.
 pub struct PkiBundle {
     pub ca_cert_pem: String,
@@ -21,6 +30,9 @@ pub struct PkiBundle {
 
 /// Genera una Root CA (Ed25519) y un certificado de servidor X.509 firmado por ella
 /// para los hostnames/IPs indicados (por ejemplo `localhost`, `127.0.0.1`).
+///
+/// # Errors
+/// Falla si no se pueden generar las claves, firmar los certificados o algun nombre no es un SAN valido.
 pub fn generate_pki(server_dns_names: &[&str]) -> Result<PkiBundle> {
     // 1. Crear clave y parametros de la Root CA
     let ca_key = KeyPair::generate_for(&PKCS_ED25519)
@@ -80,15 +92,21 @@ pub fn generate_pki(server_dns_names: &[&str]) -> Result<PkiBundle> {
 }
 
 /// Guarda los archivos PEM en disco dentro de `dir`.
+///
+/// # Errors
+/// Falla ante errores de E/S.
 pub fn save_pki_to_dir(bundle: &PkiBundle, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
-    fs::write(dir.join("root_ca.pem"), &bundle.ca_cert_pem)?;
-    fs::write(dir.join("server.crt"), &bundle.server_cert_pem)?;
-    fs::write(dir.join("server.key"), &bundle.server_key_pem)?;
+    fs::write(dir.join(CA_CERT_FILE), &bundle.ca_cert_pem)?;
+    fs::write(dir.join(SERVER_CERT_FILE), &bundle.server_cert_pem)?;
+    fs::write(dir.join(SERVER_KEY_FILE), &bundle.server_key_pem)?;
     Ok(())
 }
 
 /// Lee un archivo PEM de certificado y devuelve sus bytes DER crudos.
+///
+/// # Errors
+/// Falla si el archivo no existe o no es PEM valido.
 pub fn load_pem_cert_der(path: &Path) -> Result<Vec<u8>> {
     let pem_text = fs::read_to_string(path)?;
     let parsed = pem::parse(&pem_text)
@@ -97,8 +115,18 @@ pub fn load_pem_cert_der(path: &Path) -> Result<Vec<u8>> {
 }
 
 /// Lee la clave privada Ed25519 (formato PKCS#8 PEM) del servidor.
+///
+/// # Errors
+/// Falla si el archivo no existe o no contiene una clave Ed25519 PKCS#8.
 pub fn load_signing_key(path: &Path) -> Result<SigningKey> {
-    let pem_text = fs::read_to_string(path)?;
-    SigningKey::from_pkcs8_pem(&pem_text)
-        .map_err(|e| TlsError::Pki(format!("Clave PKCS#8 invalida en {}: {e}", path.display())))
+    parse_signing_key(&fs::read_to_string(path)?)
+}
+
+/// Decodifica una clave privada Ed25519 en formato PKCS#8 PEM.
+///
+/// # Errors
+/// Falla si el texto no es una clave Ed25519 PKCS#8 valida.
+pub fn parse_signing_key(pem_text: &str) -> Result<SigningKey> {
+    SigningKey::from_pkcs8_pem(pem_text)
+        .map_err(|e| TlsError::Pki(format!("Clave PKCS#8 invalida: {e}")))
 }

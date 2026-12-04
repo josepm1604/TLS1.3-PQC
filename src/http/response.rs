@@ -1,35 +1,23 @@
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 
+use super::{Headers, base_headers, read_headers_and_body, read_start_line, write_message};
 use crate::error::{Result, TlsError};
+
+const TEXT_PLAIN: &str = "text/plain; charset=utf-8";
 
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status_code: u16,
     pub reason: String,
-    pub headers: HashMap<String, String>,
+    pub headers: Headers,
     pub body: Vec<u8>,
 }
 
 impl HttpResponse {
-    pub fn ok_text(body: impl Into<String>) -> Self {
-        Self::new(200, "OK", "text/plain; charset=utf-8", body.into().into_bytes())
-    }
-
-    pub fn ok_json(body: impl Into<String>) -> Self {
-        Self::new(200, "OK", "application/json", body.into().into_bytes())
-    }
-
-    pub fn not_found() -> Self {
-        Self::new(404, "Not Found", "text/plain; charset=utf-8", b"404 Not Found\n".to_vec())
-    }
-
+    #[must_use]
     pub fn new(status_code: u16, reason: &str, content_type: &str, body: Vec<u8>) -> Self {
-        let mut headers = HashMap::new();
+        let mut headers = base_headers("Server", &body);
         headers.insert("Content-Type".into(), content_type.into());
-        headers.insert("Content-Length".into(), body.len().to_string());
-        headers.insert("Server".into(), "ProyectoTLS1.3-PQC/0.1".into());
-        headers.insert("Connection".into(), "close".into());
         Self {
             status_code,
             reason: reason.into(),
@@ -38,63 +26,45 @@ impl HttpResponse {
         }
     }
 
-    pub fn write_to<W: Write>(&self, stream: &mut W) -> Result<()> {
-        let mut raw = format!("HTTP/1.1 {} {}\r\n", self.status_code, self.reason);
-        for (k, v) in &self.headers {
-            raw.push_str(&format!("{k}: {v}\r\n"));
-        }
-        raw.push_str("\r\n");
-
-        stream.write_all(raw.as_bytes())?;
-        if !self.body.is_empty() {
-            stream.write_all(&self.body)?;
-        }
-        stream.flush()?;
-        Ok(())
+    #[must_use]
+    pub fn ok_text(body: impl Into<String>) -> Self {
+        Self::new(200, "OK", TEXT_PLAIN, body.into().into_bytes())
     }
 
+    #[must_use]
+    pub fn ok_json(body: impl Into<String>) -> Self {
+        Self::new(200, "OK", "application/json", body.into().into_bytes())
+    }
+
+    #[must_use]
+    pub fn not_found() -> Self {
+        Self::new(404, "Not Found", TEXT_PLAIN, b"404 Not Found\n".to_vec())
+    }
+
+    /// # Errors
+    /// Falla ante errores de E/S del flujo.
+    pub fn write_to<W: Write>(&self, stream: &mut W) -> Result<()> {
+        let start_line = format!("HTTP/1.1 {} {}", self.status_code, self.reason);
+        write_message(stream, &start_line, &self.headers, &self.body)
+    }
+
+    /// # Errors
+    /// Falla si la conexion se cierra, la linea de estado es invalida o el cuerpo excede el limite.
     pub fn read_from<R: Read>(stream: &mut R) -> Result<Self> {
         let mut reader = BufReader::new(stream);
-        let mut status_line = String::new();
-        let n = reader.read_line(&mut status_line)?;
-        if n == 0 {
-            return Err(TlsError::Http("Conexion cerrada antes de la respuesta HTTP".into()));
-        }
+        let status_line = read_start_line(&mut reader)?;
 
-        let mut parts = status_line.trim().splitn(3, ' ');
-        let _version = parts
-            .next()
-            .ok_or_else(|| TlsError::Http("Version HTTP faltante".into()))?;
+        let mut parts = status_line.splitn(3, ' ');
+        let _version = parts.next();
         let status_code = parts
             .next()
-            .ok_or_else(|| TlsError::Http("Status code HTTP faltante".into()))?
-            .parse::<u16>()
-            .map_err(|_| TlsError::Http("Status code HTTP invalido".into()))?;
-        let reason = parts.next().unwrap_or("").to_string();
+            .and_then(|code| code.parse::<u16>().ok())
+            .ok_or_else(|| {
+                TlsError::Http(format!("Linea de estado HTTP invalida: '{status_line}'"))
+            })?;
+        let reason = parts.next().unwrap_or_default().to_string();
 
-        let mut headers = HashMap::new();
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line)?;
-            let trimmed = line.trim_end_matches(['\r', '\n']);
-            if trimmed.is_empty() {
-                break;
-            }
-            if let Some((k, v)) = trimmed.split_once(':') {
-                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-            }
-        }
-
-        let content_len = headers
-            .get("content-length")
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0);
-
-        let mut body = vec![0u8; content_len];
-        if content_len > 0 {
-            reader.read_exact(&mut body)?;
-        }
-
+        let (headers, body) = read_headers_and_body(&mut reader)?;
         Ok(Self {
             status_code,
             reason,

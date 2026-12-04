@@ -2,6 +2,7 @@ use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use zeroize::Zeroize;
 
+use crate::crypto::schedule::{Secret, derive_traffic_keys};
 use crate::error::{Result, TlsError};
 
 pub const AES256_KEY_LEN: usize = 32;
@@ -25,13 +26,22 @@ impl Drop for TrafficCipher {
 }
 
 impl TrafficCipher {
+    #[must_use]
     pub fn new(key: &[u8; AES256_KEY_LEN], iv: [u8; GCM_IV_LEN]) -> Self {
-        let cipher = Aes256Gcm::new_from_slice(key).expect("AES-256 key siempre mide 32 bytes");
         Self {
-            cipher,
+            cipher: Aes256Gcm::new(key.into()),
             iv,
             seq_num: 0,
         }
+    }
+
+    /// Deriva `(key, iv)` de un `traffic_secret` (RFC 8446 §7.3) y crea el cifrador.
+    ///
+    /// # Errors
+    /// Propaga los errores de HKDF al derivar las claves.
+    pub fn from_secret(traffic_secret: &Secret) -> Result<Self> {
+        let keys = derive_traffic_keys(traffic_secret)?;
+        Ok(Self::new(&keys.key, keys.iv))
     }
 
     /// Calcula el nonce de 96 bits para el registro actual segun RFC 8446 §5.3.
@@ -43,15 +53,17 @@ impl TrafficCipher {
             .ok_or_else(|| TlsError::Crypto("Desbordamiento de sequence number TLS 1.3".into()))?;
 
         let mut nonce = self.iv;
-        let seq_bytes = seq.to_be_bytes();
         // XOR de los ultimos 8 bytes del IV con seq_num en big-endian
-        for i in 0..8 {
-            nonce[4 + i] ^= seq_bytes[i];
+        for (n, s) in nonce[GCM_IV_LEN - 8..].iter_mut().zip(seq.to_be_bytes()) {
+            *n ^= s;
         }
         Ok(nonce)
     }
 
     /// Cifra `plaintext` autenticando la cabecera de 5 bytes `aad` (`TLSCiphertext` header).
+    ///
+    /// # Errors
+    /// Falla si se agota el `seq_num` o si AES-GCM rechaza la entrada.
     pub fn encrypt(&mut self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
         let nonce_bytes = self.next_nonce()?;
         let nonce = Nonce::from_slice(&nonce_bytes);
@@ -67,6 +79,9 @@ impl TrafficCipher {
     }
 
     /// Descifra y verifica el tag GCM de 16 bytes y el `aad`.
+    ///
+    /// # Errors
+    /// Falla si el tag no verifica (registro manipulado) o se agota el `seq_num`.
     pub fn decrypt(&mut self, ciphertext: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
         let nonce_bytes = self.next_nonce()?;
         let nonce = Nonce::from_slice(&nonce_bytes);

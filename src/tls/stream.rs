@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 
 use crate::crypto::TrafficCipher;
+use crate::error::TlsError;
 use crate::tls::record::{
     ContentType, MAX_RECORD_PLAINTEXT, read_encrypted_record, write_encrypted_record,
 };
@@ -18,6 +19,7 @@ pub struct TlsStream<S: Read + Write> {
 }
 
 impl<S: Read + Write> TlsStream<S> {
+    #[must_use]
     pub fn new(inner: S, read_cipher: TrafficCipher, write_cipher: TrafficCipher) -> Self {
         Self {
             inner,
@@ -28,6 +30,7 @@ impl<S: Read + Write> TlsStream<S> {
         }
     }
 
+    #[must_use]
     pub fn into_inner(self) -> S {
         self.inner
     }
@@ -35,45 +38,26 @@ impl<S: Read + Write> TlsStream<S> {
 
 impl<S: Read + Write> Read for TlsStream<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.read_pos < self.read_buf.len() {
-            let available = &self.read_buf[self.read_pos..];
-            let n = available.len().min(buf.len());
-            buf[..n].copy_from_slice(&available[..n]);
-            self.read_pos += n;
-            return Ok(n);
-        }
-
-        loop {
+        while self.read_pos >= self.read_buf.len() {
             match read_encrypted_record(&mut self.inner, &mut self.read_cipher) {
                 Ok((ContentType::ApplicationData, plaintext)) => {
-                    if plaintext.is_empty() {
-                        continue;
-                    }
                     self.read_buf = plaintext;
                     self.read_pos = 0;
-                    let n = self.read_buf.len().min(buf.len());
-                    buf[..n].copy_from_slice(&self.read_buf[..n]);
-                    self.read_pos = n;
-                    return Ok(n);
                 }
-                Ok((ContentType::Alert, _)) => {
-                    // close_notify u otra alerta: fin limpio del flujo
-                    return Ok(0);
-                }
-                Ok((ContentType::Handshake, _)) => {
-                    // Ignorar mensajes post-handshake en esta implementacion educativa
-                    continue;
-                }
-                Err(crate::error::TlsError::Io(e))
-                    if e.kind() == io::ErrorKind::UnexpectedEof =>
-                {
-                    return Ok(0);
-                }
-                Err(e) => {
-                    return Err(io::Error::other(e.to_string()));
-                }
+                // close_notify u otra alerta: fin del flujo
+                Ok((ContentType::Alert, _)) => return Ok(0),
+                // Mensajes post-handshake (p. ej. NewSessionTicket): no soportados, se ignoran
+                Ok((ContentType::Handshake, _)) => {}
+                Err(TlsError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(0),
+                Err(e) => return Err(e.into()),
             }
         }
+
+        let available = &self.read_buf[self.read_pos..];
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.read_pos += n;
+        Ok(n)
     }
 }
 
@@ -88,8 +72,7 @@ impl<S: Read + Write> Write for TlsStream<S> {
             &mut self.write_cipher,
             ContentType::ApplicationData,
             &buf[..chunk_len],
-        )
-        .map_err(|e| io::Error::other(e.to_string()))?;
+        )?;
         Ok(chunk_len)
     }
 

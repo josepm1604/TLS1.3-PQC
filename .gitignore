@@ -1,1 +1,3 @@
 /target
+# PKI generada por pki-gen (incluye la clave privada del servidor)
+/certs

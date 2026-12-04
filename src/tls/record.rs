@@ -133,7 +133,7 @@ pub fn read_encrypted_record<R: Read>(
     }
 
     let length = u16::from_be_bytes([aad_header[3], aad_header[4]]) as usize;
-    if length < GCM_TAG_LEN + 1 || length > MAX_RECORD_CIPHERTEXT {
+    if !(GCM_TAG_LEN + 1..=MAX_RECORD_CIPHERTEXT).contains(&length) {
         return Err(TlsError::Protocol(format!(
             "Longitud de TLSCiphertext fuera de rango: {length}"
         )));

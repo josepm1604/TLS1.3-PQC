@@ -23,3 +23,14 @@ pub enum TlsError {
 }
 
 pub type Result<T> = std::result::Result<T, TlsError>;
+
+/// Permite usar `?` con `TlsError` dentro de implementaciones de `std::io::Read`/`Write`,
+/// conservando el `io::Error` original cuando lo hay.
+impl From<TlsError> for std::io::Error {
+    fn from(err: TlsError) -> Self {
+        match err {
+            TlsError::Io(e) => e,
+            other => Self::other(other),
+        }
+    }
+}

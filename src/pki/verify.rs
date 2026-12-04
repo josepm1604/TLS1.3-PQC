@@ -10,6 +10,9 @@ use crate::error::{Result, TlsError};
 ///
 /// Devuelve la clave publica Ed25519 (`VerifyingKey`) extraida del certificado
 /// para que el handshake pueda verificar `CertificateVerify`.
+///
+/// # Errors
+/// Falla si cualquiera de las comprobaciones de la cadena, vigencia, firma o SAN no se cumple.
 pub fn verify_server_certificate(
     server_cert_der: &[u8],
     ca_cert_der: &[u8],
@@ -30,7 +33,9 @@ pub fn verify_server_certificate(
 
     // 2. Verificar vigencia temporal (NotBefore <= ahora <= NotAfter)
     if !ca_cert.validity().is_valid() {
-        return Err(TlsError::Pki("El certificado de la CA ha expirado o aun no es valido".into()));
+        return Err(TlsError::Pki(
+            "El certificado de la CA ha expirado o aun no es valido".into(),
+        ));
     }
     if !server_cert.validity().is_valid() {
         return Err(TlsError::Pki(

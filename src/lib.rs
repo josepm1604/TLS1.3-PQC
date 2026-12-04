@@ -11,3 +11,6 @@ pub mod pki;
 pub mod tls;
 
 pub use error::{Result, TlsError};
+
+/// Direccion de la demo `https-server` / `https-client`.
+pub const DEMO_ADDR: &str = "127.0.0.1:8443";
