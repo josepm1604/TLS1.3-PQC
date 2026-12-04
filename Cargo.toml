@@ -1,0 +1,39 @@
+[package]
+name = "proyecto-tls13-pqc"
+version = "0.1.0"
+edition = "2024"
+description = "Implementacion educativa intermedia de TLS 1.3 + HTTPS sobre sockets TCP con PKI propia, ML-KEM-768 (PQC) hibrido con X25519 y AES-256-GCM."
+
+[dependencies]
+# Criptografia post-cuantica (FIPS 203 - ML-KEM) y clasica (hibrido X25519 + ML-KEM-768)
+ml-kem = "0.2"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+# Cifrado autenticado AES-256-GCM y Key Schedule (HKDF-SHA384 + HMAC-SHA384)
+aes-gcm = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+
+# PKI: Firmas Ed25519, generacion y parseo de certificados X.509
+ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8"] }
+rcgen = "0.13"
+x509-parser = "0.16"
+pem = "3"
+
+# Utilidades
+rand = "0.8"
+thiserror = "2"
+zeroize = { version = "1", features = ["derive"] }
+
+[[bin]]
+name = "pki-gen"
+path = "src/bin/pki_gen.rs"
+
+[[bin]]
+name = "https-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "https-client"
+path = "src/bin/client.rs"
